@@ -29,6 +29,12 @@ SQLite has no boolean, time or JSON type, so a column's name is the only sign of
   `session_id`, `tool_use_id`.
 - **A Kubernetes object's name, in a row that is not that object, ends in `_name`**: `node_name`,
   `pod_name`, `container_name`, `to_name`. A row's own name is `name`.
+- **A Kubernetes object's own row carries `api_version` and `kind`; a reference to an object
+  carries `<role>_api_group` and `<role>_kind`** (`to_api_group`, `owner_api_group`). A kind's
+  name is unique only within its group. The cache stores an object at the one version it watches,
+  while a reference may name any version, so a reference keeps the group alone: its `apiVersion`
+  without the version, empty for the core group. Neither stores a resource, which only discovery
+  can give.
 - **A time ends in `_at` and carries no unit.** Each file's times share one unit, which its
   schema's header states: unix milliseconds in `app.db` and the cluster cache, nanoseconds in the
   log cache.
@@ -75,6 +81,8 @@ SQLite has no boolean, time or JSON type, so a column's name is the only sign of
   every row is one.
 - **The event columns follow their API's naming**: `involved_*` from core/v1,
   `reporting_controller` from events.k8s.io.
+- **`events` and `deleted_events` name the object an event is about by `involved_kind` alone**,
+  without its group (#2151).
 - **The cache's views build `body`, `last_body` and `labels` as JSON**; they are not stored and
   take no suffix.
 - **`llm_calls.cost_usd_micros`** is an amount of money, reserved and always NULL: its unit is
