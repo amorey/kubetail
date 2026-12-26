@@ -56,6 +56,9 @@ const MAX_ID_BYTES: usize = 256;
 /// The most bytes a grep holds.
 const MAX_GREP_BYTES: usize = 4 * 1024;
 
+/// The most bytes a push's filters hold, serialized.
+const MAX_FILTERS_BYTES: usize = 64 * 1024;
+
 /// The most bytes one viewport push holds, serialized.
 const MAX_PUSH_BYTES: usize = 256 * 1024;
 
@@ -154,11 +157,20 @@ impl Source {
     }
 }
 
+/// One filter a log window's viewer applies: the values its field may take.
+/// The host keeps it for a reload and reads none of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Filter {
+    field: String,
+    values: Vec<String>,
+}
+
 /// A log window's push, serialized once and kept as it is forwarded.
 #[derive(Serialize)]
 struct Push<'a> {
     generation: u64,
     grep: Option<&'a str>,
+    filters: Option<&'a [Filter]>,
     viewport: &'a Value,
 }
 
@@ -218,6 +230,7 @@ pub struct View {
     #[serde(flatten)]
     source: Source,
     grep: Option<String>,
+    filters: Option<Vec<Filter>>,
     generation: u64,
 }
 
@@ -253,6 +266,7 @@ struct Entry {
     state: State,
     source: Source,
     grep: Option<String>,
+    filters: Option<Vec<Filter>>,
     generation: u64,
     focus_seq: u64,
     /// The last push, serialized once and shared by every frame carrying it.
@@ -422,6 +436,17 @@ fn check_grep(grep: Option<&str>) -> Result<()> {
     )
 }
 
+fn check_filters(filters: Option<&[Filter]>) -> Result<()> {
+    let Some(filters) = filters else {
+        return Ok(());
+    };
+    check_len(
+        &serde_json::to_string(filters)?,
+        MAX_FILTERS_BYTES,
+        "filters over their bound",
+    )
+}
+
 /// The pairing of log windows to app windows. See the module docs.
 #[derive(Default)]
 pub struct LogWindows {
@@ -479,6 +504,7 @@ impl LogWindows {
             state: State::Building(outcome),
             source,
             grep: None,
+            filters: None,
             generation: 0,
             focus_seq,
             push: None,
@@ -604,14 +630,15 @@ impl LogWindows {
             .map(|(label, _)| label.clone()))
     }
 
-    /// What log window `label` draws: its source, and the grep of its last
-    /// push, so a reload keeps the toolbar's.
+    /// What log window `label` draws: its source, and the grep and the filters
+    /// of its last push, so a reload keeps the viewer's.
     pub fn view(&self, label: &str) -> Result<View> {
         let registry = self.lock();
         let entry = registry.entry(label)?;
         Ok(View {
             source: entry.source.clone(),
             grep: entry.grep.clone(),
+            filters: entry.filters.clone(),
             generation: entry.generation,
         })
     }
@@ -625,12 +652,15 @@ impl LogWindows {
         label: &str,
         generation: u64,
         grep: Option<String>,
+        filters: Option<Vec<Filter>>,
         viewport: Value,
     ) -> Result<()> {
         check_grep(grep.as_deref())?;
+        check_filters(filters.as_deref())?;
         let push = serde_json::value::to_raw_value(&Push {
             generation,
             grep: grep.as_deref(),
+            filters: filters.as_deref(),
             viewport: &viewport,
         })?;
         if push.get().len() > MAX_PUSH_BYTES {
@@ -646,6 +676,7 @@ impl LogWindows {
         }
         let push: Arc<RawValue> = Arc::from(push);
         entry.grep = grep;
+        entry.filters = filters;
         entry.push = Some(push.clone());
         let frame = Frame::Viewport {
             label: label.to_string(),
@@ -1126,7 +1157,7 @@ mod tests {
 
         windows.page_started(&label);
         windows
-            .viewport(&label, 1, Some("err".into()), json!({"n": 1}))
+            .viewport(&label, 1, Some("err".into()), None, json!({"n": 1}))
             .unwrap();
         windows.focused(&label);
         assert_eq!(windows.show_chat(&label).unwrap(), ("main".into(), false));
@@ -1137,7 +1168,7 @@ mod tests {
 
         assert!(windows.built(&label));
 
-        let push = json!({"generation": 1, "grep": "err", "viewport": {"n": 1}});
+        let push = json!({"generation": 1, "grep": "err", "filters": null, "viewport": {"n": 1}});
         let opened = json!({"opened": {"window": {
             "label": "logs-1", "type": "call", "clusterId": "c", "chatId": "chat", "callId": "a",
             "focusSeq": 2, "push": push,
@@ -1215,7 +1246,7 @@ mod tests {
         let label = "logs-1".to_string();
         windows.built(&label);
         windows
-            .viewport(&label, 0, Some("one".into()), json!(1))
+            .viewport(&label, 0, Some("one".into()), None, json!(1))
             .unwrap();
 
         let again = windows.reserve("main", page, call("a"), || mint.next());
@@ -1506,7 +1537,7 @@ mod tests {
             json!({
                 "type": "object", "clusterId": "c", "apiVersion": "v1", "resource": "pods",
                 "kind": "Pod", "namespace": "shop", "name": "web", "uid": "u",
-                "grep": null, "generation": 0,
+                "grep": null, "filters": null, "generation": 0,
             })
         );
     }
@@ -1538,7 +1569,7 @@ mod tests {
 
         let shown = windows.show_chat("logs-1");
         assert!(matches!(shown, Err(AppError::Refused(_))));
-        let pushed = windows.viewport("logs-1", 0, None, json!(1));
+        let pushed = windows.viewport("logs-1", 0, None, None, json!(1));
         assert!(matches!(pushed, Err(AppError::Refused(_))));
 
         assert!(take(&frames).is_empty());
@@ -1595,8 +1626,12 @@ mod tests {
         let (windows, page, frames) = subscribed();
         let mut mint = Mint(0);
         let label = live(&windows, page, "a", &mut mint);
+        let filters = vec![Filter {
+            field: "stream".into(),
+            values: vec!["prod/web-1/app".into()],
+        }];
         windows
-            .viewport(&label, 0, Some("x".into()), json!(1))
+            .viewport(&label, 0, Some("x".into()), Some(filters.clone()), json!(1))
             .unwrap();
         take(&frames);
 
@@ -1610,6 +1645,7 @@ mod tests {
         assert_eq!(view, windows.view(&label).unwrap());
         assert_eq!(view.generation, 1);
         assert_eq!(view.grep.as_deref(), Some("x"), "the grep last pushed");
+        assert_eq!(view.filters, Some(filters), "the filters last pushed");
         assert_eq!(view.source, call("a"));
     }
 
@@ -1622,12 +1658,12 @@ mod tests {
         windows.page_started(&label);
         take(&frames);
 
-        let stale = windows.viewport(&label, 0, None, json!(1));
+        let stale = windows.viewport(&label, 0, None, None, json!(1));
         assert!(matches!(stale, Err(AppError::Refused(_))));
         assert!(take(&frames).is_empty());
 
-        windows.viewport(&label, 1, None, json!(2)).unwrap();
-        let push = json!({"generation": 1, "grep": null, "viewport": 2});
+        windows.viewport(&label, 1, None, None, json!(2)).unwrap();
+        let push = json!({"generation": 1, "grep": null, "filters": null, "viewport": 2});
         assert_eq!(
             take(&frames),
             [json!({"viewport": {"label": label, "push": push}})]
@@ -1671,7 +1707,7 @@ mod tests {
         let mut mint = Mint(0);
         let label = live(&windows, main, "a", &mut mint);
 
-        windows.viewport(&label, 0, None, json!(1)).unwrap();
+        windows.viewport(&label, 0, None, None, json!(1)).unwrap();
         assert_eq!(windows.show_chat(&label).unwrap(), ("main".into(), true));
 
         let frames = take(&main_frames);
@@ -1693,7 +1729,7 @@ mod tests {
         take(&frames);
 
         assert!(matches!(windows.view("main"), Err(AppError::Refused(_))));
-        let push = windows.viewport("main", 0, None, json!(1));
+        let push = windows.viewport("main", 0, None, None, json!(1));
         assert!(matches!(push, Err(AppError::Refused(_))));
         assert!(matches!(
             windows.show_chat("window-1"),
@@ -1734,11 +1770,19 @@ mod tests {
 
         let label = live(&windows, page, "a", &mut mint);
         let big = json!("x".repeat(super::MAX_PUSH_BYTES));
-        assert!(windows.viewport(&label, 0, None, big).is_err());
+        assert!(windows.viewport(&label, 0, None, None, big).is_err());
         assert!(windows
-            .viewport(&label, 0, Some(long_grep), json!(1))
+            .viewport(&label, 0, Some(long_grep), None, json!(1))
             .is_err());
         assert_eq!(windows.view(&label).unwrap().grep, None);
+        let long_filters = vec![Filter {
+            field: "stream".into(),
+            values: vec!["x".repeat(super::MAX_FILTERS_BYTES)],
+        }];
+        assert!(windows
+            .viewport(&label, 0, None, Some(long_filters), json!(1))
+            .is_err());
+        assert_eq!(windows.view(&label).unwrap().filters, None);
 
         let title = |parts: &[String]| windows.title(&label, parts);
         let part = |n: usize| "x".repeat(n);

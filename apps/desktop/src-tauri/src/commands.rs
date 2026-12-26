@@ -19,7 +19,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State, Webview, WebviewWindow}
 
 use crate::desktop_settings::{self, DesktopSettings, DesktopSettingsPatch};
 use crate::error::Result;
-use crate::log_windows::{self, Frame, Source, Subscribed, View};
+use crate::log_windows::{self, Filter, Frame, Source, Subscribed, View};
 use crate::os_notifications::OsNotificationPermission;
 use crate::services::server::GraphqlResponse;
 use crate::state::AppState;
@@ -266,11 +266,12 @@ pub async fn log_window_viewport<R: Runtime>(
     webview: Webview<R>,
     generation: u64,
     grep: Option<String>,
+    filters: Option<Vec<Filter>>,
     viewport: serde_json::Value,
 ) -> Result<()> {
     state
         .log_windows
-        .viewport(webview.label(), generation, grep, viewport)
+        .viewport(webview.label(), generation, grep, filters, viewport)
 }
 
 /// Sets the calling log window's native title from the parts it sends.
