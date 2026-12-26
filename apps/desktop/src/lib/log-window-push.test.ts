@@ -129,6 +129,7 @@ describe('createViewportPublisher: the push', () => {
       {
         generation: 3,
         grep: 'error',
+        filters: null,
         viewport: {
           ...EMPTY_LOG_VIEWPORT,
           visible: 4,
@@ -180,6 +181,42 @@ describe('createViewportPublisher: the pacing', () => {
       ['error', 'panic', 9],
       ['warn', 'panic', 9],
     ]);
+  });
+
+  it("sends a change to the viewer's filters or the route's on the next frame", async () => {
+    const { p, soon, later, pushes, write } = publisher();
+    const filters = [{ field: 'Node' as const, values: ['n1'] }];
+    write({ filters });
+    expect(soon.due()).toBe(true);
+    expect(later.due()).toBe(false);
+    soon.run();
+    await flush();
+    p.setFilters(filters);
+    expect(soon.due()).toBe(true);
+    soon.run();
+    expect(pushes.map((x) => [x.filters, x.viewport.filters])).toEqual([
+      [null, filters],
+      [filters, filters],
+    ]);
+  });
+
+  it('starts from the filters it is given', () => {
+    const viewport = createLogViewportHandle();
+    const filters = [{ field: 'Stream' as const, values: ['a/b/c'] }];
+    const send = vi.fn(() => Promise.resolve());
+    const soon = manual();
+    createViewportPublisher({
+      generation: 1,
+      grep: null,
+      filters,
+      viewport,
+      send,
+      report: vi.fn(),
+      soon: soon.schedule,
+    }).start();
+    viewport.set({ ...EMPTY_LOG_VIEWPORT, visible: 1 });
+    soon.run();
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ filters }));
   });
 
   it('waits out the floor for a change to the rest alone, and a frame change overtakes it', async () => {
@@ -274,6 +311,7 @@ describe('createMirror', () => {
   const pushOf = (generation: number, selectionRevision: number, messages: string[], visible = 1): ViewportPush => ({
     generation,
     grep: null,
+    filters: null,
     viewport: {
       ...EMPTY_LOG_VIEWPORT,
       visible,

@@ -23,11 +23,12 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { LogViewer } from '@/components/logs/log-viewer';
-import type { LogFeed } from '@/components/logs/log-viewer';
+import type { FilterSummary, LogFeed } from '@/components/logs/log-viewer';
 import { Loading } from '@/components/primitives/loading';
 import { chatTitleOf, useChatMessages, useChats } from '@/lib/chats';
 import { displayName, useClusters } from '@/lib/clusters';
 import { reportHostError } from '@/lib/error-bus';
+import type { ViewFilter } from '@/lib/log-source-filter';
 import { createLogViewportHandle } from '@/lib/log-viewport';
 import type { LogViewportHandle } from '@/lib/log-viewport';
 import { createViewportPublisher } from '@/lib/log-window-push';
@@ -42,12 +43,13 @@ import { LogsWindowFooter } from './footer';
 import { MoveBackButton } from './move-back-button';
 
 /**
- * What the page reads of `log_window_view`'s answer: the source, `grep`, the last one an
- * earlier load of this page pushed, null for none, and `generation`, the page load the host
+ * What the page reads of `log_window_view`'s answer: the source, `grep` and `filters`, the last
+ * an earlier load of this page pushed, null for none, and `generation`, the page load the host
  * counts, which every push names.
  */
 type Answer<S extends LogWindowSource = LogWindowSource> = S & {
   grep: string | null;
+  filters: ViewFilter[] | null;
   generation: number;
 };
 
@@ -120,21 +122,26 @@ function CallPaired({ answer }: { answer: Answer<CallSource> }) {
   );
   const view = state.kind === 'view' ? state.view : null;
 
-  // The viewport, and the grep and timestamp choices made here, outlive the viewer, which a notice unmounts,
-  // so the push keeps the grep and a viewer mounted again continues the revisions.
+  // The viewport, and the grep, filters and timestamp choices made here, outlive the viewer, which a
+  // notice unmounts, so the push keeps them and a viewer mounted again continues the revisions.
   const [viewport] = useState(createLogViewportHandle);
   const [applied, setApplied] = useState<string | null>(null);
+  const [appliedFilters, setAppliedFilters] = useState<ViewFilter[] | null>(null);
+  const [summary, setSummary] = useState<FilterSummary | null>(null);
   const [timestampChoices, setTimestampChoices] = useState<TimestampChoices>({});
   useSettleTimestampChoices(timestampChoices, setTimestampChoices);
   // The grep in effect: applied here, else before a reload, else the action's.
   const chosen = applied ?? answer.grep;
   const grep = chosen ?? view?.action.grep ?? null;
+  // The user's filters: applied here, else before a reload.
+  const filters = appliedFilters ?? answer.filters;
   const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
   const [feed, setFeed] = useState<LogFeed | null>(null);
   const [publisher] = useState(() =>
     createViewportPublisher({
       generation: answer.generation,
       grep,
+      filters,
       viewport,
       send: (push) => invoke('log_window_viewport', push),
       report: reportHostError,
@@ -142,6 +149,7 @@ function CallPaired({ answer }: { answer: Answer<CallSource> }) {
   );
   useEffect(() => publisher.start(), [publisher]);
   useEffect(() => publisher.setGrep(grep), [publisher, grep]);
+  useEffect(() => publisher.setFilters(filters), [publisher, filters]);
   // The user is leaving for the app window, where the push is read.
   useEffect(() => {
     window.addEventListener('blur', publisher.flush);
@@ -156,8 +164,11 @@ function CallPaired({ answer }: { answer: Answer<CallSource> }) {
           view={state.view}
           viewKey={state.view.callId}
           grep={chosen ?? state.view.action.grep}
+          filters={filters}
           viewport={viewport}
           onGrepApplied={setApplied}
+          onFiltersApplied={setAppliedFilters}
+          onFilterSummary={setSummary}
           timestampChoices={timestampChoices}
           onTimestampChoicesChange={setTimestampChoices}
           toolbarSlot={toolbarSlot}
@@ -189,7 +200,12 @@ function CallPaired({ answer }: { answer: Answer<CallSource> }) {
   return (
     <>
       <TimestampChoicesProvider choices={timestampChoices}>
-        <LogsWindowBar cluster={state.cluster} action={view?.action} toolbarSlotRef={setToolbarSlot} />
+        <LogsWindowBar
+          cluster={state.cluster}
+          action={view?.action}
+          filtered={view ? summary : null}
+          toolbarSlotRef={setToolbarSlot}
+        />
       </TimestampChoicesProvider>
       {body}
       <LogsWindowFooter
@@ -201,12 +217,14 @@ function CallPaired({ answer }: { answer: Answer<CallSource> }) {
 }
 
 // An object's logs (`objectLogsAction`). No chat reads this window, so it pushes no
-// viewport, and the grep the user applies lasts as long as the page.
+// viewport, and the grep and filters the user applies last as long as the page.
 function ObjectPaired({ answer }: { answer: Answer<ObjectSource> }) {
   const { clusters } = useClusters();
   const cluster = clusters?.find((c) => c.id === answer.clusterId);
   const [viewport] = useState(createLogViewportHandle);
   const [applied, setApplied] = useState<string | null>(null);
+  const [filters, setFilters] = useState<ViewFilter[] | null>(null);
+  const [summary, setSummary] = useState<FilterSummary | null>(null);
   const [timestampChoices, setTimestampChoices] = useState<TimestampChoices>({});
   useSettleTimestampChoices(timestampChoices, setTimestampChoices);
   const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
@@ -216,15 +234,24 @@ function ObjectPaired({ answer }: { answer: Answer<ObjectSource> }) {
   return (
     <>
       <TimestampChoicesProvider choices={timestampChoices}>
-        <LogsWindowBar cluster={cluster} action={action} name={answer.name} toolbarSlotRef={setToolbarSlot} />
+        <LogsWindowBar
+          cluster={cluster}
+          action={action}
+          name={answer.name}
+          filtered={action ? summary : null}
+          toolbarSlotRef={setToolbarSlot}
+        />
       </TimestampChoicesProvider>
       {action ? (
         <View
           view={{ clusterId: answer.clusterId, action }}
           viewKey={answer.uid}
           grep={applied ?? ''}
+          filters={filters}
           viewport={viewport}
           onGrepApplied={setApplied}
+          onFiltersApplied={setFilters}
+          onFilterSummary={setSummary}
           timestampChoices={timestampChoices}
           onTimestampChoicesChange={setTimestampChoices}
           toolbarSlot={toolbarSlot}
@@ -243,8 +270,11 @@ function View({
   view,
   viewKey,
   grep,
+  filters,
   viewport,
   onGrepApplied,
+  onFiltersApplied,
+  onFilterSummary,
   timestampChoices,
   onTimestampChoicesChange,
   toolbarSlot,
@@ -258,8 +288,12 @@ function View({
   viewKey: string;
   /** The grep the user applied here, over the action's. */
   grep: string;
+  /** The user's filters applied here, null for none yet. */
+  filters: ViewFilter[] | null;
   viewport: LogViewportHandle;
   onGrepApplied: (grep: string) => void;
+  onFiltersApplied: (filters: ViewFilter[]) => void;
+  onFilterSummary: (summary: FilterSummary | null) => void;
   timestampChoices: TimestampChoices;
   onTimestampChoicesChange: (choices: TimestampChoices) => void;
   toolbarSlot: HTMLElement | null;
@@ -294,6 +328,9 @@ function View({
         pinToEnd={view.action.pinToEnd}
         viewport={viewport}
         onGrepApplied={onGrepApplied}
+        filters={filters ?? undefined}
+        onFiltersApplied={onFiltersApplied}
+        onFilterSummary={onFilterSummary}
         timestampChoices={timestampChoices}
         onTimestampChoicesChange={onTimestampChoicesChange}
         toolbarSlot={toolbarSlot}

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The log viewer's controls: jump to a time, to the start or to the end, pause and play, a grep
+// The log viewer's controls: the source filter's toggle, jump to a time, to the start or to the end, pause and play, a grep
 // box, and a View popover for the columns, their order, how times are written, and wrap. The pin has no button: scrolling pins and unpins.
 // The `panel` layout is a row of its own, whose grep box gives up width in a narrow one so
 // every control stays in reach; the `bar` layout is portaled into a log window's
@@ -59,6 +59,8 @@ export type LogViewerToolbarProps = {
   onWrapChange: (wrap: boolean) => void;
   /** The grep the box's text submits on Enter; empty clears the grep. */
   onGrepChange: (grep: string) => void;
+  /** The source filter's toggle, first, drawn with the class the toolbar's buttons take. */
+  filterToggle?: (className: string) => ReactNode;
   /** The caller's own control, after View. */
   end?: ReactNode;
 };
@@ -234,6 +236,7 @@ export function LogViewerToolbar({
   onColumnChoicesChange,
   onWrapChange,
   onGrepChange,
+  filterToggle,
   end,
 }: LogViewerToolbarProps) {
   const { order, shown } = columnChoices;
@@ -333,6 +336,7 @@ export function LogViewerToolbar({
     return (
       <>
         <BarPart className="col-start-1 row-start-1">
+          {filterToggle && <BarPart className="mr-1.5 ml-1">{filterToggle(BAR_BUTTON_CLASS)}</BarPart>}
           {jump}
           <BarPart className="ml-1.5 h-7.5 rounded-full border bg-background px-0.5">{playback}</BarPart>
         </BarPart>
@@ -346,6 +350,7 @@ export function LogViewerToolbar({
   }
   return (
     <div className="flex shrink-0 items-center gap-1 border-b bg-app-bar px-2 py-1">
+      {filterToggle?.(APP_BAR_HOVER_CLASS)}
       {jump}
       {playback}
       {grepBox}

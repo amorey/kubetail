@@ -19,6 +19,7 @@ import type { LogFeed } from '@/components/logs/log-viewer';
 import type { Chat, ChatMessage, ChatToolCall } from '@/lib/chats';
 import type { Cluster } from '@/lib/clusters';
 import type { SubscriptionPhase } from '@/lib/graphql/use-folded-subscription';
+import type { ViewFilter } from '@/lib/log-source-filter';
 import type { LogViewportHandle } from '@/lib/log-viewport';
 import type { ViewportPush } from '@/lib/log-window-push';
 import type { LogWindowSource } from '@/lib/log-windows';
@@ -99,6 +100,9 @@ vi.mock('@/components/logs/log-viewer', async () => {
       query,
       viewport,
       onGrepApplied,
+      filters,
+      onFiltersApplied,
+      onFilterSummary,
       timestampChoices,
       onTimestampChoicesChange,
       toolbarSlot,
@@ -109,6 +113,9 @@ vi.mock('@/components/logs/log-viewer', async () => {
       query: { grep: string; sources: { uid?: string }[] };
       viewport: LogViewportHandle;
       onGrepApplied: (grep: string) => void;
+      filters?: ViewFilter[];
+      onFiltersApplied: (filters: ViewFilter[]) => void;
+      onFilterSummary: (summary: { shown: number; total: number } | null) => void;
       timestampChoices: TimestampChoices;
       onTimestampChoicesChange: (choices: TimestampChoices) => void;
       toolbarSlot?: HTMLElement | null;
@@ -130,13 +137,28 @@ vi.mock('@/components/logs/log-viewer', async () => {
         viewport.set({ ...viewport.get(), selection, selectedCount: selection.length });
       };
       return (
-        <div data-testid="log-viewer" data-cluster={clusterId} data-grep={query.grep} data-uid={query.sources[0].uid}>
+        <div
+          data-testid="log-viewer"
+          data-cluster={clusterId}
+          data-grep={query.grep}
+          data-filters={JSON.stringify(filters ?? null)}
+          data-uid={query.sources[0].uid}
+        >
           {toolbarSlot && createPortal(<span data-testid="viewer-toolbar">{toolbarEnd}</span>, toolbarSlot)}
           <button type="button" onClick={() => onFeed?.({ state: 'live', notices: 0 })}>
             feed
           </button>
           <button type="button" onClick={() => onGrepApplied('panic')}>
             apply panic
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onFiltersApplied([{ field: 'Node', values: ['n1'] }]);
+              onFilterSummary({ shown: 1, total: 3 });
+            }}
+          >
+            filter n1
           </button>
           <button type="button" onClick={() => onTimestampChoicesChange({ timezone: 'Asia/Tokyo' })}>
             zone {timestampChoices.timezone ?? 'saved'}
@@ -200,6 +222,7 @@ function live({ calls = [call('call-1', action)], title }: { calls?: ChatToolCal
 
 type Answer = LogWindowSource & {
   grep: string | null;
+  filters: ViewFilter[] | null;
   generation: number;
 };
 const answer: Answer = {
@@ -208,6 +231,7 @@ const answer: Answer = {
   chatId: 'chat-1',
   callId: 'call-1',
   grep: null,
+  filters: null,
   generation: 1,
 };
 const objectAnswer: Answer = {
@@ -220,6 +244,7 @@ const objectAnswer: Answer = {
   name: 'web-0',
   uid: 'u1',
   grep: null,
+  filters: null,
   generation: 1,
 };
 
@@ -707,6 +732,23 @@ describe("LogsWindow's viewport push", () => {
     fireEvent.click(screen.getByRole('button', { name: 'apply panic' }));
     await blur();
     expect(pushes().at(-1)!.grep).toBe('panic');
+  });
+
+  it('pushes the filters applied here, over ones kept across a reload, and names how much they show', async () => {
+    live();
+    const kept = [{ field: 'Stream' as const, values: ['prod/web-0/app'] }];
+    answering(() => Promise.resolve({ ...answer, filters: kept }));
+    render(<LogsWindow />);
+    await viewerShown();
+    expect(screen.getByTestId('log-viewer')).toHaveAttribute('data-filters', JSON.stringify(kept));
+    await blur();
+    expect(pushes().at(-1)!.filters).toEqual(kept);
+    expect(screen.queryByTestId('logs-filtered')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'filter n1' }));
+    await blur();
+    expect(pushes().at(-1)!.filters).toEqual([{ field: 'Node', values: ['n1'] }]);
+    expect(screen.getByTestId('logs-filtered')).toHaveTextContent('1 of 3 containers');
   });
 
   it('empties the push when a notice replaces the viewer, and keeps the grep and the revision across a remount', async () => {

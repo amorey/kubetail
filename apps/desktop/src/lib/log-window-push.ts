@@ -16,6 +16,7 @@
 // the host (`log_window_viewport`), which forwards it down the app window's channel
 // into a mirror the composer reads.
 import { scheduleFlush } from '@/lib/graphql/use-folded-subscription';
+import type { ViewFilter } from '@/lib/log-source-filter';
 import { createLogViewportHandle, EMPTY_LOG_VIEWPORT } from '@/lib/log-viewport';
 import type { LogViewport, LogViewportHandle, SelectedLine } from '@/lib/log-viewport';
 import { MAX_SELECTED } from '@/lib/logs-snapshot';
@@ -54,8 +55,16 @@ export type PushedViewport = LogViewport & {
   selectionRevision: number;
 };
 
-/** What `log_window_viewport` carries. The host reads `generation` and `grep` alone. */
-export type ViewportPush = { generation: number; grep: string | null; viewport: PushedViewport };
+/**
+ * What `log_window_viewport` carries. The host reads `generation`, `grep` and `filters` alone:
+ * the user's filters, past the call's, which a reload restores.
+ */
+export type ViewportPush = {
+  generation: number;
+  grep: string | null;
+  filters: ViewFilter[] | null;
+  viewport: PushedViewport;
+};
 
 /** Runs `run` later, once; returns a cancel. */
 export type Schedule = (run: () => void) => () => void;
@@ -72,6 +81,8 @@ type PublisherOptions = {
   generation: number;
   /** The route's grep in effect. */
   grep: string | null;
+  /** The user's filters applied here, null for none yet. */
+  filters?: ViewFilter[] | null;
   viewport: LogViewportHandle;
   send: (push: ViewportPush) => Promise<unknown>;
   report: (e: unknown) => void;
@@ -81,17 +92,20 @@ type PublisherOptions = {
   later?: Schedule;
 };
 
-type Sent = { viewport: LogViewport; grep: string | null };
+type Route = { grep: string | null; filters: ViewFilter[] | null };
+type Sent = Route & { viewport: LogViewport };
 
 // What a push would change since the last one: what the chip reads, the rest alone,
-// or nothing.
-function changeOf(sent: Sent | null, viewport: LogViewport, grep: string | null): 'soon' | 'later' | null {
+// or nothing. The viewer writes a new filters array only when they change.
+function changeOf(sent: Sent | null, viewport: LogViewport, route: Route): 'soon' | 'later' | null {
   if (
     sent === null ||
     sent.viewport.selection !== viewport.selection ||
     sent.viewport.selectedCount !== viewport.selectedCount ||
     sent.viewport.grep !== viewport.grep ||
-    sent.grep !== grep
+    sent.viewport.filters !== viewport.filters ||
+    sent.grep !== route.grep ||
+    sent.filters !== route.filters
   ) {
     return 'soon';
   }
@@ -119,13 +133,14 @@ function changeOf(sent: Sent | null, viewport: LogViewport, grep: string | null)
 export function createViewportPublisher({
   generation,
   grep: initialGrep,
+  filters: initialFilters = null,
   viewport,
   send,
   report,
   soon = scheduleFlush,
   later = afterFloor,
 }: PublisherOptions) {
-  let grep = initialGrep;
+  const route: Route = { grep: initialGrep, filters: initialFilters };
   let sent: Sent | null = null;
   let inFlight = false;
   let due = false;
@@ -148,15 +163,15 @@ export function createViewportPublisher({
       return;
     }
     const current = viewport.get();
-    if (changeOf(sent, current, grep) === null) return;
+    if (changeOf(sent, current, route) === null) return;
     if (current.selection !== selection) {
       ({ selection } = current);
       cut = cutSelection(selection);
       revision += 1;
     }
-    sent = { viewport: current, grep };
+    sent = { viewport: current, ...route };
     inFlight = true;
-    send({ generation, grep, viewport: { ...current, selection: cut, selectionRevision: revision } })
+    send({ generation, ...route, viewport: { ...current, selection: cut, selectionRevision: revision } })
       .catch(report)
       .finally(() => {
         inFlight = false;
@@ -168,7 +183,7 @@ export function createViewportPublisher({
   };
 
   const changed = () => {
-    const kind = changeOf(sent, viewport.get(), grep);
+    const kind = changeOf(sent, viewport.get(), route);
     if (kind === null || pending?.kind === 'soon' || pending?.kind === kind) return;
     cancel();
     pending = {
@@ -191,7 +206,12 @@ export function createViewportPublisher({
     },
     /** The route's grep in effect changed. */
     setGrep: (next: string | null) => {
-      grep = next;
+      route.grep = next;
+      changed();
+    },
+    /** The user's filters applied here changed. */
+    setFilters: (next: ViewFilter[] | null) => {
+      route.filters = next;
       changed();
     },
     /** Sends now, as the user leaves for the app window. */
